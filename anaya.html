@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Anaya</title>
+<style>
+*{box-sizing:border-box}
+body{--c:#4fd1c5;margin:0;height:100vh;overflow:hidden;color:#e6edf7;font-family:system-ui,sans-serif;
+ background:radial-gradient(circle at 50% 40%,#12203a,#070b14 70%);display:flex;flex-direction:column;align-items:center;justify-content:center}
+body[data-state=listening]{--c:#60a5fa}
+body[data-state=thinking]{--c:#f6ad55}
+body[data-state=speaking]{--c:#f472b6}
+#clock{position:absolute;top:14px;left:20px;font-size:30px;opacity:.85}
+#info{position:absolute;top:20px;right:20px;font-size:15px;opacity:.6;max-width:50vw;text-align:right}
+#face{width:min(75vw,58vh);filter:drop-shadow(0 0 28px var(--c));cursor:pointer}
+.eye{fill:var(--c);transform-box:fill-box;transform-origin:center;animation:blink 5s infinite}
+@keyframes blink{0%,92%,100%{transform:scaleY(1)}96%{transform:scaleY(.1)}}
+.cheek{fill:var(--c);opacity:.18}
+#mouth{stroke:var(--c);stroke-width:6;stroke-linecap:round;stroke-linejoin:round;fill:none}
+#eyes{transition:transform .3s}
+body[data-state=thinking] #eyes{transform:translate(9px,-5px)}
+#said{margin-top:8px;font-size:16px;opacity:.55;min-height:22px;padding:0 20px;text-align:center}
+#reply{margin-top:6px;font-size:22px;min-height:60px;max-width:90vw;text-align:center;padding:0 20px}
+#bar{position:absolute;bottom:14px;right:16px;display:flex;gap:10px}
+button{background:#16233b;color:#e6edf7;border:1px solid #2a3b5c;border-radius:12px;padding:10px 14px;font-size:16px}
+.ov{position:fixed;inset:0;background:#070b14ee;display:flex;align-items:center;justify-content:center;z-index:9;overflow:auto}
+.box{background:#101a2e;border:1px solid #2a3b5c;border-radius:18px;padding:22px;width:min(90vw,420px);display:flex;flex-direction:column;gap:8px}
+.box input{background:#0b1324;color:#fff;border:1px solid #2a3b5c;border-radius:10px;padding:10px;font-size:16px}
+.box label{font-size:13px;opacity:.7}
+</style>
+</head>
+<body data-state="idle">
+<div id="clock"></div><div id="info"></div>
+
+<svg id="face" viewBox="0 0 200 200">
+ <g id="eyes">
+  <ellipse class="eye" cx="65" cy="80" rx="14" ry="22"/>
+  <ellipse class="eye" cx="135" cy="80" rx="14" ry="22"/>
+ </g>
+ <ellipse class="cheek" cx="40" cy="118" rx="14" ry="8"/>
+ <ellipse class="cheek" cx="160" cy="118" rx="14" ry="8"/>
+ <path id="mouth" d="M60 128 Q100 162 140 128"/>
+</svg>
+
+<div id="said"></div><div id="reply"></div>
+<div id="dbg" style="position:absolute;bottom:16px;left:16px;font-size:13px;opacity:.7;max-width:55vw;direction:ltr"></div>
+<div id="bar"><button id="bl"></button><button id="bs">⚙</button></div>
+
+<div id="ov" class="ov"><div class="box">
+ <b style="font-size:20px">Anaya – أنايا</b>
+ <label>Gemini API key (aistudio.google.com)</label><input id="k" type="password">
+ <label>المدينة / City</label><input id="city">
+ <label>البلد / Country (English)</label><input id="country">
+ <label>Latitude</label><input id="lat">
+ <label>Longitude</label><input id="lon">
+ <label>Model</label><input id="model">
+ <button id="go" style="margin-top:8px;font-size:18px">▶ ابدا</button>
+</div></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const C=Object.assign({key:'',city:'Pforzheim',country:'Germany',lat:48.89,lon:8.70,model:'gemini-2.5-flash'},
+ JSON.parse(localStorage.getItem('cfg')||'{}'));
+const LANGS=['ar-MA','de-DE','en-US','fr-FR'];
+let li=+localStorage.getItem('li')||0;
+let rec,running=false,busy=false,awakeUntil=0,hist=[],ctx={w:'',p:''};
+let rem=JSON.parse(localStorage.getItem('rem')||'[]');
+const WAKE=/(أنايا|انايا|أنايه|انايه|عنايا|هانايا|anaya|anaia|annaya|ana ya|anaja)/i;
+const WAKEG=new RegExp(WAKE.source,'gi');
+
+/* ---------- الوجه ---------- */
+const M={smile:'M60 128 Q100 162 140 128',flat:'M80 138 L120 138',small:'M82 130 Q100 146 118 130',
+ open:'M65 122 Q100 182 135 122 Z',open2:'M72 126 Q100 152 128 126 Z'};
+function mouth(k){const m=$('mouth');m.setAttribute('d',M[k]);m.style.fill=M[k].endsWith('Z')?'var(--c)':'none'}
+let mt;
+function setState(s){
+ document.body.dataset.state=s;clearInterval(mt);
+ if(s==='speaking'){let f=0;mt=setInterval(()=>mouth(f++%2?'open':'open2'),170)}
+ else mouth({idle:'smile',listening:'small',thinking:'flat'}[s]||'smile');
+}
+setState('idle');
+
+/* ---------- الكلام ---------- */
+function say(text,lang){return new Promise(res=>{
+ try{speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(text);
+  u.lang=lang==='ar-MA'||lang==='ar'?'ar-SA':lang;
+  const v=speechSynthesis.getVoices().find(v=>v.lang.replace('_','-').startsWith(u.lang.slice(0,2)));
+  if(v)u.voice=v;
+  u.rate=1;u.onend=u.onerror=()=>res();
+  setState('speaking');speechSynthesis.speak(u);
+ }catch(e){res()}});}
+
+function done(){busy=false;awakeUntil=Date.now()+20000;setState('listening');startRec()}
+
+/* ---------- الاستماع ---------- */
+function initRec(){
+ const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+ if(!SR){$('info').textContent='Chrome required (no speech recognition)';return}
+ rec=new SR();rec.continuous=false;rec.interimResults=true;rec.maxAlternatives=1;rec.lang=LANGS[li];
+ rec.onstart=()=>dbg('👂 listening ('+rec.lang+')');
+ rec.onspeechstart=()=>dbg('🎤 voice detected');
+ rec.onresult=e=>{const r=e.results[e.results.length-1];const t=r[0].transcript.trim();
+   $('said').textContent=t;
+   if(r.isFinal){dbg('✔ heard: '+t);handle(t)}};
+ rec.onend=()=>{dbg('… restart');if(running&&!busy)setTimeout(startRec,400)};
+ rec.onerror=e=>{dbg('❌ '+e.error);
+   if(e.error==='not-allowed'||e.error==='service-not-allowed')$('info').textContent='Mic blocked / Google speech service unavailable'};
+}
+function dbg(t){$('dbg').textContent=t}
+function startRec(){if(!running||busy||!rec)return;try{rec.start()}catch(e){}}
+function stopRec(){try{rec.abort()}catch(e){}}
+
+function handle(t){
+ if(busy)return;
+ const awake=Date.now()<awakeUntil;
+ if(!awake&&!WAKE.test(t))return;
+ t=t.replace(WAKEG,'').replace(/^[\s,،.!؟?]+/,'').trim();
+ if(t.length<2){greet();return}
+ ask(t);
+}
+async function greet(){busy=true;stopRec();$('reply').textContent='هلا! سميعاك 😊';
+ await say('هلا، سميعاك','ar-SA');done()}
+
+/* ---------- Gemini ---------- */
+async function gemini(){
+ const now=new Date().toString();
+ const sys=`You are Anaya, a warm, friendly, slightly funny home voice assistant. Your replies are SPOKEN ALOUD, so keep them short (1-3 sentences), no markdown, no emojis, no lists.
+Always answer in the same language the user spoke. If the user speaks Moroccan Darija, answer in natural Moroccan Darija written in Arabic script.
+Begin EVERY reply with a language tag in square brackets, e.g. [ar-MA], [ar], [de-DE], [en-US], [fr-FR], [it-IT], [ru-RU], [es-ES], then the text.
+If the user asks for a reminder/alarm, confirm it in the spoken text and add at the very end a separate line exactly like:
+@@REMIND|YYYY-MM-DDTHH:MM|short friendly sentence to say at that time (same language as the user)
+(local time, 24h, compute from the current time below).
+Use Google Search for news and current facts (for German news, search for today's news in Germany).
+Current date/time: ${now}.
+Location: ${C.city}, ${C.country}.
+Weather data: ${ctx.w}
+Prayer times today: ${ctx.p}`;
+ const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${C.model}:generateContent?key=${C.key}`,{
+  method:'POST',headers:{'Content-Type':'application/json'},
+  body:JSON.stringify({systemInstruction:{parts:[{text:sys}]},contents:hist,tools:[{google_search:{}}]})});
+ const j=await r.json();
+ if(!r.ok)throw new Error(j.error&&j.error.message||r.status);
+ return (j.candidates[0].content.parts||[]).map(p=>p.text||'').join('');
+}
+
+async function ask(text){
+ busy=true;stopRec();setState('thinking');$('said').textContent=text;
+ hist.push({role:'user',parts:[{text}]});hist=hist.slice(-7);
+ let out,lang='ar-SA';
+ try{out=await gemini()}catch(e){
+  hist.pop();$('info').textContent='Error: '+e.message;
+  out='[ar] سمح ليا، وقع مشكل فالاتصال';}
+ hist.push({role:'model',parts:[{text:out}]});
+ const m=out.match(/^\s*\[([a-zA-Z-]+)\]\s*/);
+ if(m){lang=m[1];out=out.slice(m[0].length)}
+ const rm=out.match(/@@REMIND\|([^|]+)\|(.+)/);
+ if(rm){const t=Date.parse(rm[1].trim());
+  if(!isNaN(t)){rem.push({t,text:rm[2].trim(),lang});localStorage.setItem('rem',JSON.stringify(rem))}
+  out=out.replace(/@@REMIND\|.*/,'')}
+ out=out.trim();
+ $('reply').textContent=out;
+ await say(out,lang);done();
+}
+
+/* ---------- الطقس والصلاة ---------- */
+const WC={0:'clear',1:'mostly clear',2:'partly cloudy',3:'cloudy',45:'fog',48:'fog',51:'drizzle',53:'drizzle',55:'drizzle',
+ 61:'rain',63:'rain',65:'heavy rain',71:'snow',73:'snow',75:'heavy snow',80:'showers',81:'showers',82:'heavy showers',95:'thunderstorm'};
+async function refreshCtx(){
+ try{const r=await(await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${C.lat}&longitude=${C.lon}&current=temperature_2m,weather_code,wind_speed_10m&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max&timezone=auto&forecast_days=2`)).json();
+  const c=r.current,d=r.daily;
+  ctx.w=`now ${c.temperature_2m}°C, ${WC[c.weather_code]||'code '+c.weather_code}, wind ${c.wind_speed_10m} km/h. Today max ${d.temperature_2m_max[0]}°C min ${d.temperature_2m_min[0]}°C rain chance ${d.precipitation_probability_max[0]}%. Tomorrow max ${d.temperature_2m_max[1]}°C min ${d.temperature_2m_min[1]}°C rain chance ${d.precipitation_probability_max[1]}%.`;
+  $('info').textContent=`${Math.round(c.temperature_2m)}°C · ${WC[c.weather_code]||''}`;
+ }catch(e){}
+ try{const r=await(await fetch(`https://api.aladhan.com/v1/timingsByCity?city=${encodeURIComponent(C.city)}&country=${encodeURIComponent(C.country)}&method=3`)).json();
+  const t=r.data.timings;
+  ctx.p=`Fajr ${t.Fajr}, Sunrise ${t.Sunrise}, Dhuhr ${t.Dhuhr}, Asr ${t.Asr}, Maghrib ${t.Maghrib}, Isha ${t.Isha}`;
+ }catch(e){}
+}
+
+/* ---------- التذكيرات والساعة ---------- */
+setInterval(async()=>{
+ const d=new Date();
+ $('clock').textContent=d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+ if(running&&!busy){
+  if(document.body.dataset.state==='listening'&&Date.now()>awakeUntil)setState('idle');
+  const due=rem.find(x=>x.t<=Date.now());
+  if(due){rem=rem.filter(x=>x!==due);localStorage.setItem('rem',JSON.stringify(rem));
+   busy=true;stopRec();$('reply').textContent='⏰ '+due.text;
+   await say(due.text,due.lang);done();}
+ }
+},5000);
+
+/* ---------- الواجهة ---------- */
+$('bl').textContent='🌐 '+LANGS[li];
+$('bl').onclick=()=>{li=(li+1)%LANGS.length;localStorage.setItem('li',li);
+ $('bl').textContent='🌐 '+LANGS[li];if(rec){rec.lang=LANGS[li];stopRec()}};
+$('bs').onclick=()=>$('ov').style.display='flex';
+$('face').onclick=()=>{if(!running||busy)return;awakeUntil=Date.now()+15000;setState('listening');startRec()};
+['k:key','city:city','country:country','lat:lat','lon:lon','model:model'].forEach(p=>{const[a,b]=p.split(':');$(a).value=C[b]});
+$('go').onclick=async()=>{
+ C.key=$('k').value.trim();C.city=$('city').value.trim();C.country=$('country').value.trim();
+ C.lat=+$('lat').value;C.lon=+$('lon').value;C.model=$('model').value.trim();
+ localStorage.setItem('cfg',JSON.stringify(C));
+ $('ov').style.display='none';
+ if(!C.key){$('ov').style.display='flex';return}
+ if(!running){running=true;initRec();
+  try{const s=await navigator.mediaDevices.getUserMedia({audio:true});s.getTracks().forEach(t=>t.stop());dbg('🎙 mic OK')}
+  catch(e){dbg('🎙 mic error: '+(e.name||e)+' – allow mic for this page/app')}
+  try{navigator.wakeLock&&navigator.wakeLock.request('screen')}catch(e){}
+  refreshCtx();setInterval(refreshCtx,30*60000);
+  greet();
+ }
+};
+</script>
+</body>
+</html>
